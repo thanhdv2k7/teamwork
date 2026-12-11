@@ -1,0 +1,35 @@
+{
+  "name": "teamwork",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Wave Orchestrator mode, Dragon Ball aliases, per-turn SQLite telemetry, and optional System 1 checks for Paseo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thanhdv2k7/teamwork.git"
+  },
+  "type": "module",
+  "files": [
+    "paseo-plugin.json",
+    "index.client.tsx",
+    "index.server.ts",
+    "server/",
+    "bin/",
+    "README.md"
+  ],
+  "bin": {
+    "teamwork": "bin/teamwork.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.20.3",
+    "@getpaseo/plugin": "0.20.3",
+    "@getpaseo/protocol": "0.20.3",
+    "@types/node": "^24.19.1",
+    "tsx": "4.20.6",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}

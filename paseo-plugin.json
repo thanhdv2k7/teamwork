@@ -1,0 +1,8 @@
+{
+  "id": "teamwork",
+  "name": "Teamwork",
+  "description": "Wave Orchestrator mode (Zeno / Daishinkan / Dragon Ball aliases), per-turn SQLite telemetry, and optional post-turn System 1 checks for native Paseo.",
+  "requirements": {
+    "paseo": ">=0.20.0"
+  }
+}
