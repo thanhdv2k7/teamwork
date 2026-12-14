@@ -349,6 +349,13 @@ describe("runtime", () => {
     assert.equal(lead1?.config.title, "Daishinkan · U6 & U7");
     const lead2 = teamwork.beforeCreate({ config: { title: "@daishinkan · U11" } });
     assert.equal(lead2?.config.title, "Daishinkan-2 · U11");
+    // Workspace-scoped Daishinkan: fresh workspace gets clean `Daishinkan`, concurrent 2nd in same cwd gets `Daishinkan-2`, archived 1st frees `Daishinkan`.
+    const wsA1 = teamwork.beforeCreate({ config: { title: "Daishinkan · Repo A", cwd: "D:/repo-a" } });
+    assert.equal(wsA1?.config.title, "Daishinkan · Repo A");
+    const wsA2 = teamwork.beforeCreate({ config: { title: "Daishinkan · Repo A parallel", cwd: "D:/repo-a" } });
+    assert.equal(wsA2?.config.title, "Daishinkan-2 · Repo A parallel");
+    const wsB1 = teamwork.beforeCreate({ config: { title: "Daishinkan · Repo B", cwd: "D:/repo-b" } });
+    assert.equal(wsB1?.config.title, "Daishinkan · Repo B");
     const worker = teamwork.beforeCreate({ config: { title: "@beerus · U7" } });
     assert.equal(worker?.config.title, "Beerus · U7");
     const nonWaveZeno = teamwork.beforeCreate({ config: { title: "@zeno · hijack" } });
@@ -504,7 +511,9 @@ describe("runtime", () => {
       assert.equal(wave.appendSystemPrompt[0], "Keep");
       assert.match(wave.appendSystemPrompt[1], /@zeno/);
       assert.match(wave.appendSystemPrompt[1], /Daishinkan/);
-      assert.match(wave.appendSystemPrompt[1], /≥ 2 independent epics\/domains/);
+      assert.match(wave.appendSystemPrompt[1], /persistent `@daishinkan`/);
+      assert.match(wave.appendSystemPrompt[1], /reuse it via `send_agent_prompt`/);
+      assert.match(wave.appendSystemPrompt[1], /account_status/);
       assert.match(wave.appendSystemPrompt[1], /@whis/);
       assert.match(wave.appendSystemPrompt[1], /Match reasoning depth to task difficulty/);
       assert.match(wave.appendSystemPrompt[1], /never call `create_workspace`/);

@@ -214,6 +214,19 @@ export class Store {
     return Number(this.db.prepare("INSERT OR IGNORE INTO aliases(name, claimed_at) VALUES (?, ?)").run(name, new Date().toISOString()).changes) === 1;
   }
 
+  /** Active (non-archived) aliases in `cwd` matching `base` or `base-<n>` (case-insensitive path match). */
+  activeSeriesInCwd(cwd: string, base: string): Set<string> {
+    const norm = cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const rows = this.db
+      .prepare("SELECT name, cwd FROM agents WHERE ended_at IS NULL AND cwd IS NOT NULL AND (name = ? OR name LIKE ?)")
+      .all(base, `${base}-%`) as { name: string; cwd: string }[];
+    const taken = new Set<string>();
+    for (const row of rows) {
+      if (row.cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === norm) taken.add(row.name);
+    }
+    return taken;
+  }
+
   upsertAgent(agent: { id: string; name: string | null; role: string | null; title: string | null; provider: string | null; parentId: string | null; cwd: string | null }): void {
     this.db
       .prepare(

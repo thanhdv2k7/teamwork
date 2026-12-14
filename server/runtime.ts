@@ -51,7 +51,7 @@ export interface Structure {
 export type TurnOutcome = { kind: "completed" } | { kind: "failed"; error: { message: string } } | { kind: "canceled"; reason: string };
 
 interface CreateRequest {
-  config: { title?: string | null; internal?: boolean };
+  config: { title?: string | null; internal?: boolean; cwd?: string | null };
   metadata?: Record<string, unknown>;
 }
 
@@ -72,6 +72,8 @@ function teamworkMeta(metadata: Record<string, unknown> | undefined): { name: st
 export class Teamwork {
   private readonly started = new Map<string, { turnId: string | null; at: string }>();
   private readonly ending = new Map<string, Promise<void>>();
+  /** Brief per-cwd reservations between `agent.create.before` and `agent.create.after` for workspace-scoped leads like `Daishinkan`. */
+  private readonly pendingLeadClaims = new Map<string, number>();
 
   constructor(
     private readonly store: Store,
@@ -79,18 +81,35 @@ export class Teamwork {
     private readonly structure: Structure = { repoRoot, repoIdentity, turnFindings, overlap },
   ) {}
 
-  /** Assigns a display-only Dragon Ball alias in the title before Paseo creates the agent (`Zeno` for Wave Orchestrator). */
+  private claimWorkspaceLead(cwd: string, base: string): string {
+    const norm = cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const now = Date.now();
+    for (const [k, exp] of this.pendingLeadClaims) if (exp <= now) this.pendingLeadClaims.delete(k);
+    const active = this.store.activeSeriesInCwd(cwd, base);
+    const claim = (candidate: string) => {
+      const key = `${norm}\u0000${candidate}`;
+      if (active.has(candidate) || this.pendingLeadClaims.has(key)) return false;
+      this.pendingLeadClaims.set(key, now + 30_000);
+      return true;
+    };
+    return assignSeriesAlias(claim, base);
+  }
+
+  /** Assigns a display-only Dragon Ball alias in the title before Paseo creates the agent (`Zeno` for Wave Orchestrator, per-workspace `Daishinkan` for sub-leads). */
   beforeCreate<R extends CreateRequest>(request: R): R | void {
     if (!this.config.names || request.config.internal) return;
     const meta = teamworkMeta(request.metadata);
     const isWave = request.metadata?.["teamwork.mode"] === "wave";
     const claim = (alias: string) => this.store.claimAlias(alias);
     const titleAlias = requestedAliasFromTitle(request.config.title);
-    // Every Wave Orchestrator tab is simply `Zeno` (isolated by Paseo UUID); only workers deduplicate aliases.
+    const cwd = typeof request.config.cwd === "string" && request.config.cwd.trim() ? request.config.cwd.trim() : null;
+    // Every Wave Orchestrator tab is `Zeno`; every workspace starts with one clean `Daishinkan` (only numbering if 2+ run concurrently in the same workspace).
     const name = isWave && !meta.name
       ? ORCHESTRATOR_ALIAS
       : !meta.name && titleAlias === "daishinkan"
-        ? assignSeriesAlias(claim, "daishinkan")
+        ? cwd
+          ? this.claimWorkspaceLead(cwd, "daishinkan")
+          : assignSeriesAlias(claim, "daishinkan")
         : assignAlias(claim, meta.name ?? (titleAlias && titleAlias !== ORCHESTRATOR_ALIAS ? titleAlias : null));
     const metadata = {
       ...(request.metadata ?? {}),
