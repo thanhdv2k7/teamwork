@@ -66,7 +66,11 @@ if (command === "overlap" || command === "merge-check") {
   else {
     console.log(`${result.changed.length} changed files${result.baselineChecked ? `, compared with ${option("--base", "")}` : ", no baseline (findings may predate this work)"}`);
     for (const cycle of result.cycles) console.log(`import cycle: ${cycle.files.join(" -> ")}\n${cycle.witness.map((link) => `  ${link.from}:${link.line} imports ${link.specifier}`).join("\n")}`);
-    for (const anomaly of result.anomalies) console.log(`unguarded route: ${anomaly.outlier_route} at ${anomaly.outlier_file}:${anomaly.outlier_line}, missing ${anomaly.missing_guards.join(", ")} that ${anomaly.peer_count_with_guard}/${anomaly.total_peers} siblings use`);
+    for (const anomaly of result.anomalies) {
+      const guards = anomaly.missing_guards ?? [];
+      if (guards.length) console.log(`unguarded route: ${anomaly.outlier_route} at ${anomaly.outlier_file}:${anomaly.outlier_line}, missing ${guards.join(", ")} that ${anomaly.peer_count_with_guard}/${anomaly.total_peers} siblings use`);
+      else console.log(`duplicate route: ${anomaly.outlier_route} at ${anomaly.outlier_file}:${anomaly.outlier_line}: ${anomaly.reason || "duplicates another route in this router"}`);
+    }
     if (!result.cycles.length && !result.anomalies.length) console.log("no new import cycles or unguarded routes");
   }
   process.exit(result.cycles.length || result.anomalies.length ? 2 : 0);
@@ -77,11 +81,27 @@ if (!existsSync(file)) {
 }
 const db = new DatabaseSync(file, { readOnly: true });
 
+function positiveInt(raw, fallback) {
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+function escapeLike(value) {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
 function agentId(ref) {
   if (!ref) return null;
   const name = ref.replace(/^@/, "");
-  const row = db.prepare("SELECT id FROM agents WHERE name = ? ORDER BY ended_at IS NULL DESC, created_at DESC LIMIT 1").get(name)
-    ?? db.prepare("SELECT id FROM agents WHERE id LIKE ? ORDER BY created_at DESC LIMIT 1").get(`${name}%`);
+  const exactRows = db.prepare("SELECT id, title FROM agents WHERE name = ? ORDER BY ended_at IS NULL DESC, created_at DESC LIMIT 5").all(name);
+  if (exactRows.length) {
+    if (exactRows.length > 1 && !json) {
+      const others = exactRows.slice(1).map((r) => r.id.slice(0, 8)).join(", ");
+      console.error(`teamwork: note: ${exactRows.length} agents share @${name}; showing ${exactRows[0].id.slice(0, 8)} (pass UUID prefix for others: ${others})`);
+    }
+    return exactRows[0].id;
+  }
+  const row = db.prepare("SELECT id FROM agents WHERE id LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 1").get(`${escapeLike(name)}%`);
   if (!row) {
     console.error(`teamwork: no agent ${ref}`);
     process.exit(1);
@@ -100,7 +120,7 @@ function print(rows) {
   for (const row of rows) console.log(line(keys.map((key) => cell(row[key]))));
 }
 
-const limit = Number(option("-n", "20"));
+const limit = positiveInt(option("-n", "20"), 20);
 const id = command === "turns" || command === "cache" ? agentId(target) : null;
 const forAgent = id ? "AND t.agent_id = :id" : "";
 const params = id ? { id, limit } : { limit };
@@ -139,7 +159,7 @@ switch (command) {
     break;
   }
   case "tools": {
-    const since = new Date(Date.now() - Number(option("--days", "7")) * 86_400_000).toISOString();
+    const since = new Date(Date.now() - positiveInt(option("--days", "7"), 7) * 86_400_000).toISOString();
     print(db.prepare(`SELECT c.name, c.kind, COUNT(*) AS calls, SUM(c.failed) AS failed, ROUND(100.0 * SUM(c.failed) / COUNT(*), 1) AS fail_pct,
         (SELECT e.error FROM tool_calls e WHERE e.name = c.name AND e.failed = 1 AND e.error IS NOT NULL ORDER BY e.turn DESC LIMIT 1) AS last_error
       FROM tool_calls c JOIN turns t ON t.id = c.turn WHERE t.ended_at >= ? GROUP BY c.name, c.kind ORDER BY failed DESC, calls DESC`).all(since));

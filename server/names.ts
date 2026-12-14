@@ -25,7 +25,7 @@ export const DRAGON_BALL_EXTRA = [
   "krillin", "bardock", "daishinkan", "goten", "tien", "yamcha",
   "videl", "zamasu", "gogeta", "vegito", "toppo", "dyspo",
   "caulifla", "kale", "cabba", "android17", "android18", "roshi",
-  "shenron", "dende", "cooler", "janemba", "ginyu", "pan",
+  "shenron", "dende", "cooler", "janemba", "ginyu", "pan", "gokublack",
 ] as const;
 
 export const DRAGON_BALL_NAMES = [...ANGELS, ...DESTROYERS, ...DRAGON_BALL_EXTRA] as const;
@@ -70,7 +70,7 @@ function shuffled(items: readonly string[], random: (max: number) => number): st
  */
 export function assignAlias(claim: (alias: string) => boolean, requested?: string | null, random: (max: number) => number = randomInt): string {
   const wanted = normalizeAlias(requested);
-  if (wanted && claim(wanted)) return wanted;
+  if (wanted) return assignSeriesAlias(claim, wanted);
   for (let generation = 1; ; generation++) {
     const suffix = generation === 1 ? "" : `-${generation}`;
     for (const tier of TIERS) {

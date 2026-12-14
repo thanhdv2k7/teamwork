@@ -96,7 +96,13 @@ export async function importCycles(root, options) {
 }
 
 export async function routeAnomalies(root, options) {
-  return allPages(root, "map_surface", {}, options);
+  try {
+    return await allPages(root, "map_surface", { sections: ["peer_anomalies"] }, options);
+  } catch (error) {
+    const msg = `${error?.message ?? ""} ${error?.stderr ?? ""}`;
+    if (/\bsections\b/i.test(msg)) return allPages(root, "map_surface", {}, options);
+    throw error;
+  }
 }
 
 /**
@@ -108,7 +114,10 @@ export async function blastOf(root, path, options) {
 }
 
 const cycleKey = (cycle) => [...cycle.files].sort().join(" ");
-const anomalyKey = (anomaly) => `${anomaly.outlier_file} ${anomaly.outlier_route} ${(anomaly.missing_guards ?? []).join(",")}`;
+const anomalyKey = (anomaly) => {
+  const guards = anomaly.missing_guards ?? [];
+  return `${anomaly.outlier_file} ${anomaly.outlier_route} ${guards.length ? guards.join(",") : (anomaly.reason ?? "duplicate")}`;
+};
 
 function quoteOf(text) {
   const flat = String(text).replace(/\s+/g, " ").trim();
@@ -138,7 +147,12 @@ export async function turnFindings(root, changed, { blastWarn = 15, ...options }
     const added = changed.get(anomaly.outlier_file);
     const path = String(anomaly.outlier_route ?? "").split(" ").pop();
     if (added && path && added.some((line) => line.includes(path))) {
-      findings.push({ check: "unguarded-route", file: anomaly.outlier_file, evidence: `the new route ${anomaly.outlier_route} (line ${anomaly.outlier_line}) has no ${(anomaly.missing_guards ?? []).join(", ")}, though ${anomaly.peer_count_with_guard} of its ${anomaly.total_peers} sibling routes do`, notify: true });
+      const guards = anomaly.missing_guards ?? [];
+      if (guards.length) {
+        findings.push({ check: "unguarded-route", file: anomaly.outlier_file, evidence: `the new route ${anomaly.outlier_route} (line ${anomaly.outlier_line}) has no ${guards.join(", ")}, though ${anomaly.peer_count_with_guard} of its ${anomaly.total_peers} sibling routes do`, notify: true });
+      } else {
+        findings.push({ check: "duplicate-route", file: anomaly.outlier_file, evidence: `the new route ${anomaly.outlier_route} (line ${anomaly.outlier_line}): ${anomaly.reason || "duplicates another route in this router"}`, notify: true });
+      }
     }
   }
   for (const file of files) {

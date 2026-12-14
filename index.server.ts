@@ -37,7 +37,8 @@ export default function contribute(server: PluginServerContext) {
     server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) =>
       logged("agent.permission.after", () => teamwork.permissionResolved(agent.id, requestId, JSON.stringify(resolution).slice(0, 200))),
     ),
-    // A closed agent can be resumed, so only archiving marks its task/agent ended.
+    // A closed agent can be resumed, so closing only drops transient turn-start state while archiving marks it ended.
+    server.addHook("agent.close.after", async ({ agent }) => logged("agent.close.after", () => teamwork.closed(agent.id))),
     server.addHook("agent.archive.after", async ({ agent }) => logged("agent.archive.after", () => teamwork.ended(agent.id))),
   ];
 

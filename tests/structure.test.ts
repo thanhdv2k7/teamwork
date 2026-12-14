@@ -109,4 +109,31 @@ describe("structural checks with xray", { skip: hasXray ? false : "xray is not i
     assert.match(merged.stdout, /import cycle: .*src\/a\.ts/);
     assert.match(merged.stdout, /unguarded route: DELETE \/users\/:id/);
   });
+
+  it("reports duplicate route registrations distinctly instead of printing an empty missing-guard list", async () => {
+    const dupRoot = mkdtempSync(join(tmpdir(), "teamwork-xray-dup-"));
+    try {
+      write(dupRoot, {
+        "api.py": [
+          "from fastapi import FastAPI",
+          "app = FastAPI()",
+          '@app.get("/users")',
+          "def first(): return []",
+          '@app.get("/users")',
+          'def second(): return ["dup"]',
+          "",
+        ].join("\n"),
+      });
+      const findings = await turnFindings(dupRoot, new Map([
+        ["api.py", ['@app.get("/users")', 'def second(): return ["dup"]']],
+      ]));
+      const dup = findings.find((f) => f.check === "duplicate-route");
+      assert.ok(dup, `expected duplicate-route finding, got: ${JSON.stringify(findings)}`);
+      assert.equal(dup.notify, true);
+      assert.match(dup.evidence, /duplicate method and path/);
+      assert.doesNotMatch(dup.evidence, /has no ,/);
+    } finally {
+      rmSync(dupRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -20,8 +20,7 @@ CREATE TABLE IF NOT EXISTS agents (
   created_at TEXT NOT NULL,
   ended_at TEXT,
   last_usage TEXT,
-  system1_rounds INTEGER NOT NULL DEFAULT 0,
-  unresolved_gate TEXT
+  system1_rounds INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS agents_name ON agents(name);
 -- Every alias ever handed out. Aliases are never reused, so a name in a log always means one agent.
@@ -127,6 +126,7 @@ CREATE TABLE IF NOT EXISTS events (
   kind TEXT NOT NULL,
   detail TEXT
 );
+CREATE INDEX IF NOT EXISTS events_kind_detail ON events(kind, detail);
 CREATE TABLE IF NOT EXISTS permissions (
   agent_id TEXT NOT NULL,
   request_id TEXT NOT NULL,
@@ -176,7 +176,6 @@ export class Store {
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 2000;");
     this.db.exec(SCHEMA);
     this.addMissingColumns("tasks", { full_prompt: "TEXT" });
-    this.addMissingColumns("agents", { unresolved_gate: "TEXT" });
     this.addMissingColumns("turns", { usage_kind: "TEXT" });
     // Older Git-derived rows do not establish which process wrote the file.
     this.addMissingColumns("changes", { authored_at: "TEXT" });
@@ -346,13 +345,20 @@ export class Store {
     return (this.db.prepare("SELECT path FROM changes WHERE agent_id = ? AND repo = ? AND authored_at >= ? ORDER BY path").all(agentId, repo, since) as { path: string }[]).map(row => row.path);
   }
 
-  /** Live siblings of `agentId` (same parent) that changed files in `repo` within `sinceMs`, with their aliases. */
+  /** Live siblings of `agentId` (same parent) whose changes overlapped in time with `agentId`, excluding finished sequential Waves. */
   siblingChanges(agentId: string, parentId: string, repo: string, sinceMs = 24 * 3_600_000): { id: string; name: string | null; paths: string[] }[] {
     const since = new Date(Date.now() - sinceMs).toISOString();
+    const self = this.db.prepare("SELECT created_at FROM agents WHERE id = ?").get(agentId) as { created_at: string } | undefined;
+    const selfCreated = self?.created_at ?? null;
     const rows = this.db.prepare(
-      `SELECT a.id, a.name, c.path FROM agents a JOIN changes c ON c.agent_id = a.id
-       WHERE a.parent_id = ? AND a.id <> ? AND a.ended_at IS NULL AND c.repo = ? AND c.authored_at >= ? ORDER BY a.id, c.path`,
-    ).all(parentId, agentId, repo, since) as { id: string; name: string | null; path: string }[];
+      `SELECT a.id, a.name, c.path
+       FROM agents a
+       JOIN changes c ON c.agent_id = a.id
+       LEFT JOIN tasks tk ON tk.agent_id = a.id
+       WHERE a.parent_id = ? AND a.id <> ? AND a.ended_at IS NULL AND c.repo = ? AND c.authored_at >= ?
+         AND (tk.status = 'running' OR ? IS NULL OR c.authored_at >= ?)
+       ORDER BY a.id, c.path`,
+    ).all(parentId, agentId, repo, since, selfCreated, selfCreated) as { id: string; name: string | null; path: string }[];
     const byAgent = new Map<string, { id: string; name: string | null; paths: string[] }>();
     for (const row of rows) {
       const entry = byAgent.get(row.id) ?? { id: row.id, name: row.name, paths: [] };

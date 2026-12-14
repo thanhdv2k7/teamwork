@@ -4,7 +4,7 @@ import { normalizePath, overlap, relativePath, repoIdentity, repoRoot, turnFindi
 import { providerExcluded, type TeamworkConfig } from "./config";
 import { assignAlias, assignSeriesAlias, ORCHESTRATOR_ALIAS, requestedAliasFromTitle, taggedTitle } from "./names";
 import type { Store } from "./store";
-import { followUp, parallelNotice, revisionNotice, runChecks, startedBySystem1, type Finding } from "./system1";
+import { followUp, parallelNotice, parallelNotices, revisionNotice, runChecks, startedBySystem1, type Finding } from "./system1";
 import { summarizeTurn, type TimelineEntry } from "./turn";
 import { completedTurn, type TimelineReader } from "./timeline";
 import { usageDelta, type UsageReading } from "./usage";
@@ -107,6 +107,10 @@ export class Teamwork {
     const meta = teamworkMeta(agent.metadata);
     this.store.upsertAgent({ id: agent.id, name: meta.name, role: meta.role, title: agent.title, provider: agent.provider, parentId: agent.parentAgentId, cwd: agent.cwd });
     if (agent.parentAgentId) this.store.openTask(agent.id, agent.parentAgentId, meta.role);
+  }
+
+  closed(agentId: string): void {
+    this.started.delete(agentId);
   }
 
   ended(agentId: string): void {
@@ -248,13 +252,19 @@ export class Teamwork {
         bin: settings.bin,
         timeoutMs: settings.timeoutMs,
       });
+      const fresh: Array<{ sibling: string; reasons: string[] }> = [];
       for (const conflict of conflicts.filter((item) => item.groups[0] === 1)) {
         const sibling = siblings[conflict.groups[1]! - 2]!;
-        const key = `${[agent.id, sibling.id].sort().join("|")}|${[...conflict.reasons].sort().join("|")}`;
-        const digest = createHash("sha256").update(key).digest("hex").slice(0, 16);
+        const pairKey = `${repo.repo}|${[agent.id, sibling.id].sort().join("|")}`;
+        const digest = createHash("sha256").update(pairKey).digest("hex").slice(0, 16);
         if (!this.store.claimOnce(`overlap:${digest}`)) continue;
-        const message = parallelNotice(myName, label(sibling.name, sibling.id), conflict.reasons);
-        // Queue behind any active parent turn so overlap warnings never cancel/interrupt live orchestration.
+        fresh.push({ sibling: label(sibling.name, sibling.id), reasons: conflict.reasons });
+      }
+      if (fresh.length) {
+        const message = fresh.length === 1
+          ? parallelNotice(myName, fresh[0]!.sibling, fresh[0]!.reasons)
+          : parallelNotices(myName, fresh);
+        // Queue one batched notice behind any active parent turn so overlap warnings never spam or interrupt live orchestration.
         await api.agents.ref(parentId).send(message, { activeTurnBehavior: "queue" });
         this.store.recordInjection(parentId, "parallel-overlap", message.length, null);
       }
@@ -318,7 +328,7 @@ export class Teamwork {
   private async structural(agent: HookAgent, repos: RepoChanges[]): Promise<Finding[]> {
     const settings = this.config.system1.xray;
     if (!settings.enabled || !repos.length) return [];
-    const wanted = new Set(["import-cycle", "unguarded-route", "wide-blast"].filter((id) => !this.config.system1.checks || this.config.system1.checks.includes(id)));
+    const wanted = new Set(["import-cycle", "unguarded-route", "duplicate-route", "wide-blast"].filter((id) => !this.config.system1.checks || this.config.system1.checks.includes(id)));
     if (!wanted.size) return [];
     const out: Finding[] = [];
     for (const repo of repos) {

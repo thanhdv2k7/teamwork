@@ -15,8 +15,11 @@ const OLD_MARKERS = ["[teamwork system-1]"];
 const CLAIM = /\b(all |the )?(tests?|specs?|test suite|build|typecheck|type-check|lint|linter|checks?)\b[^.\n]{0,40}\b(pass(es|ed|ing)?|green|succeed(s|ed)?|clean|ok)\b|\b(verified|tested) (it|this|the (fix|change))\b/i;
 const VERIFY_COMMAND = /\b(test|tests|vitest|jest|mocha|pytest|tsc|typecheck|lint|eslint|build|cargo|go (test|vet|build)|gradle|mvn|dotnet|ctest|make)\b/i;
 
+const NON_TEST_SHELL = /\bTest-[A-Za-z][A-Za-z0-9]*\b|\btest\s+-[a-zA-Z]\b/gi;
+const TEARDOWN_CLEANUP = /\b(disconnect|close|quit|destroy|dispose|abort|end|stop|unlink|rm|rmSync|remove)\s*\([^)]*\)\s*\.catch\s*\(/i;
+
 function verifyRuns(tools: ToolCall[]): ToolCall[] {
-  return tools.filter((tool) => tool.kind === "shell" && tool.command && VERIFY_COMMAND.test(tool.command));
+  return tools.filter((tool) => tool.kind === "shell" && tool.command && VERIFY_COMMAND.test(tool.command.replace(NON_TEST_SHELL, " ")));
 }
 
 function clip(text: string, max = 160): string {
@@ -34,10 +37,11 @@ interface LineCheck {
   /** What the added line does, said plainly; the line itself follows. */
   says: string;
   appliesTo?: (path: string | null) => boolean;
+  ignore?: (line: string) => boolean;
 }
 
 const LINE_CHECKS: LineCheck[] = [
-  { id: "swallowed-error", says: "an error is caught and dropped", pattern: /catch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*\(\s*\)\s*=>\s*(\{\s*\}|undefined|null)\s*\)|except\b[^:\n]*:\s*pass\b|if err != nil \{\s*\}/ },
+  { id: "swallowed-error", says: "an error is caught and dropped", pattern: /catch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*\(\s*\)\s*=>\s*(\{\s*\}|undefined|null)\s*\)|except\b[^:\n]*:\s*pass\b|if err != nil \{\s*\}/, ignore: (line) => TEARDOWN_CLEANUP.test(line) },
   { id: "disabled-test", says: "a test is switched off or narrowed", pattern: /\b(it|test|describe)\.(skip|only)\(|\b(xit|xdescribe|xtest)\(|@pytest\.mark\.skip|\bt\.Skip\(|@Disabled\b|@Ignore\b/, appliesTo: isTestFile },
   { id: "type-escape", says: "a type or lint check is bypassed", pattern: /@ts-(ignore|nocheck)|eslint-disable|#\s*type:\s*ignore|\bas any\b|#\[allow\(|@SuppressWarnings/ },
 ];
@@ -69,7 +73,7 @@ export function runChecks(turn: TurnSummary, enabled: string[] | null = null): F
     if (tool.status === "failed") continue;
     for (const check of LINE_CHECKS) {
       if (!on(check.id) || (check.appliesTo && !check.appliesTo(tool.filePath))) continue;
-      const hit = tool.addedLines.find((line) => check.pattern.test(line));
+      const hit = tool.addedLines.find((line) => check.pattern.test(line) && !check.ignore?.(line));
       if (hit) findings.push({ check: check.id, file: tool.filePath, evidence: `${check.says}: \`${clip(hit, 120)}\`` });
     }
   }
@@ -121,6 +125,20 @@ export function parallelNotice(first: string, second: string, reasons: string[])
   const lines = shown.map((reason) => `- ${reason}`);
   if (extra > 0) lines.push(`- ...and ${extra} more dependency ${extra === 1 ? "edge" : "edges"}.`);
   return `Heads-up: ${first} and ${second} are changing files that depend on each other, so their work may not fit together even if it merges cleanly:\n${lines.join("\n")}\n\nWorth checking the two together before you accept both.`;
+}
+
+/** Single batched heads-up when `first` overlaps with multiple parallel siblings in the same turn. */
+export function parallelNotices(first: string, overlaps: ReadonlyArray<{ sibling: string; reasons: string[] }>): string {
+  const peers = overlaps.map((item) => item.sibling).join(", ");
+  const allReasons = overlaps.flatMap((item) => item.reasons);
+  const unique = [...new Set(allReasons.map((reason) => reason.trim()).filter(Boolean))];
+  const shown = unique
+    .slice(0, MAX_OVERLAP_REASONS)
+    .map((reason) => (reason.length > MAX_OVERLAP_REASON_CHARS ? `${reason.slice(0, MAX_OVERLAP_REASON_CHARS - 1)}…` : reason));
+  const extra = unique.length - shown.length;
+  const lines = shown.map((reason) => `- ${reason}`);
+  if (extra > 0) lines.push(`- ...and ${extra} more dependency ${extra === 1 ? "edge" : "edges"}.`);
+  return `Heads-up: ${first} is changing files that depend on parallel work by ${peers}, so their work may not fit together even if it merges cleanly:\n${lines.join("\n")}\n\nWorth checking them together before accepting.`;
 }
 
 /** The turn was started by a System 1 follow-up (so it continues a round rather than starting one). */

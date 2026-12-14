@@ -37,8 +37,10 @@ describe("aliases", () => {
     const taken = new Set<string>();
     const claim = (alias: string) => (taken.has(alias) ? false : (taken.add(alias), true));
     assert.equal(assignAlias(claim, "@Whis"), "whis");
-    assert.notEqual(assignAlias(claim, "whis"), "whis");
+    assert.equal(assignAlias(claim, "whis"), "whis-2");
+    assert.equal(assignAlias(claim, "whis"), "whis-3");
     assert.notEqual(assignAlias(claim, "Not Valid!"), "not valid!");
+    assert.equal(taggedTitle("gokublack", null, "GokuBlack · Review"), "Gokublack · Review");
     // Exhaust all base names; the next one must roll cleanly into generation 2 without throwing.
     const dbOnly = new Set<string>();
     const claimDb = (alias: string) => (dbOnly.has(alias) ? false : (dbOnly.add(alias), true));
@@ -161,6 +163,29 @@ describe("turn summary", () => {
     const reported = summarizeTurn([toPeer, toParent], "t1", parentId);
     assert.equal(reported.reportedViaTool, true, "parent UUID prefix match counts as reported");
     assert.equal(reported.startedAt, started, "earliest timeline timestamp is preserved for duration fallback");
+    // Agy ACP replaces detail.input with plain_text on completed updates; keep the target from running or output JSON.
+    const agyRunningToChild: TimelineEntry = {
+      turnId: "t1",
+      item: {
+        type: "tool_call",
+        callId: "c4",
+        name: "paseo.send_agent_prompt",
+        status: "running",
+        detail: { type: "unknown", input: { agentId: "child-999999", prompt: "Fix lane 1" }, output: null },
+      },
+    };
+    const agyCompletedPlainText: TimelineEntry = {
+      turnId: "t1",
+      item: {
+        type: "tool_call",
+        callId: "c4",
+        name: "paseo.send_agent_prompt",
+        status: "completed",
+        detail: { type: "plain_text", text: JSON.stringify({ agentId: "child-999999", status: "delivered" }) },
+      },
+    };
+    assert.equal(summarizeTurn([agyRunningToChild, agyCompletedPlainText], "t1", parentId).reportedViaTool, false, "sub-lead messaging child via Agy plain_text update must not count as reporting to parent");
+    assert.equal(summarizeTurn([agyCompletedPlainText], "t1", parentId).reportedViaTool, false, "plain_text output JSON carrying non-parent agentId must not count as reporting to parent");
   });
 
   it("notices a send_agent_prompt call and the lines an edit added", () => {
@@ -220,6 +245,17 @@ describe("system 1 checks", () => {
     ]);
     assert.deepEqual(runChecks(turn).map((f) => `${f.check}:${f.file}`), ["swallowed-error:src/a.ts", "type-escape:src/a.ts", "disabled-test:src/a.test.ts"]);
     assert.deepEqual(runChecks(turn, ["type-escape"]).map((f) => f.check), ["type-escape"]);
+    // Teardown disconnect cleanup should not false-positive, while non-teardown refresh still flags.
+    const cleanupOnly = runChecks(summarizeTurn([edit("e2", "src/b.ts", "await subscriber.disconnect().catch(() => undefined)")]));
+    assert.deepEqual(cleanupOnly, []);
+    const realSwallow = runChecks(summarizeTurn([edit("e3", "src/b.ts", "void this.refreshNow().catch(() => undefined)")]));
+    assert.deepEqual(realSwallow.map((f) => f.check), ["swallowed-error"]);
+    // PowerShell Test-Path exit 1 must not trigger claim-contradicts-run.
+    const testPathOnly = runChecks(summarizeTurn([
+      { item: { type: "tool_call", callId: "s1", name: "shell", status: "completed", detail: { type: "shell", command: "Test-Path -LiteralPath 'foo'", exitCode: 1 } } },
+      say("Build check passed."),
+    ]));
+    assert.deepEqual(testPathOnly, []);
   });
 
   it("writes the follow-up to the agent in plain words", () => {
@@ -579,6 +615,49 @@ describe("runtime", () => {
     await teamwork.turnEnded(api, { ...child("s1", "kavo", { system1: "on" }), provider: "slp-peer-agy" }, "t1", { kind: "completed" });
     assert.equal(sent.length, 0);
   });
+
+  it("ignores completed sequential Waves in parallelCheck, batches concurrent overlaps, and forwards duplicate-route", async () => {
+    const structure = {
+      repoRoot: async () => dir,
+      repoIdentity: async () => "repo",
+      turnFindings: async () => [{ check: "duplicate-route", file: "api.py", evidence: "duplicate route GET /items", notify: true }],
+      overlap: async (_root: string, groups: string[][], options?: { labels?: string[] }) => {
+        if (groups.length <= 1) return [];
+        return groups.slice(1).map((_, idx) => ({
+          groups: [1, idx + 2],
+          reasons: [`${options?.labels?.[idx + 1] ?? "peer"} overlaps with ${options?.labels?.[0] ?? "me"}`],
+        }));
+      },
+    };
+    const teamwork = new Teamwork(store, config({ enabled: true }), structure);
+    // Wave 1 agent finishes BEFORE Wave 2 is even created (unarchived, status='done').
+    teamwork.created(child("w1", "whis"));
+    await teamwork.turnEnded(fakeApi([edit("e1", "src/a.ts", "export const a = 1;"), say("Done.")], {}).api, child("w1", "whis"), "t1", { kind: "completed" });
+    // Push w1's authored_at into the past so Wave 2 created_at is strictly later.
+    store.db.prepare("UPDATE changes SET authored_at = '2026-01-01T00:00:00.000Z' WHERE agent_id = 'w1'").run();
+
+    // Wave 2 spawns three concurrent agents (w2a, w2b, w2c).
+    teamwork.created(child("w2a", "vados"));
+    teamwork.created(child("w2b", "beerus"));
+    teamwork.created(child("w2c", "champa"));
+    const resA = fakeApi([edit("e2", "src/b.ts", "export const b = 1;"), say("Done.")], {});
+    await teamwork.turnEnded(resA.api, child("w2a", "vados"), "t1", { kind: "completed" });
+    assert.equal(resA.toParent.length, 0, "completed sequential Wave 1 sibling must not trigger parallel-overlap");
+    assert.equal(resA.sent.length, 1);
+    assert.match(resA.sent[0]!, /duplicate route GET \/items/);
+
+    // w2b edits src/c.ts concurrently with w2a; then w2c overlaps with BOTH w2a and w2b -> batched into ONE message.
+    await teamwork.turnEnded(fakeApi([edit("e3", "src/c.ts", "export const c = 1;"), say("Done.")], {}).api, child("w2b", "beerus"), "t1", { kind: "completed" });
+    const resC = fakeApi([edit("e4", "src/d.ts", "export const d = 1;"), say("Done.")], {});
+    await teamwork.turnEnded(resC.api, child("w2c", "champa"), "t1", { kind: "completed" });
+    assert.equal(resC.toParent.length, 1, "multiple overlapping siblings must be batched into one parent message");
+    assert.match(resC.toParent[0]!, /@vados, @beerus|@beerus, @vados/);
+
+    // Second turn on w2c touching a new file must NOT re-spam the same already-warned pairs.
+    const resC2 = fakeApi([edit("e5", "src/e.ts", "export const e = 1;"), say("Done.")], {});
+    await teamwork.turnEnded(resC2.api, child("w2c", "champa"), "t2", { kind: "completed" });
+    assert.equal(resC2.toParent.length, 0, "pair-level dedup prevents repeat spam on later turns");
+  });
 });
 
 describe("config and CLI", () => {
@@ -598,6 +677,7 @@ describe("config and CLI", () => {
     store.close();
     const run = (...args: string[]) => execFileSync(process.execPath, ["bin/teamwork.mjs", ...args], { env: { ...process.env, TEAMWORK_HOME: dir }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     assert.match(run("tasks"), /@hugo\s+implementer\s+running/);
+    assert.match(run("tasks", "-n", "notanumber"), /@hugo\s+implementer\s+running/);
     assert.deepEqual(JSON.parse(run("sql", "SELECT name FROM agents", "--json")), [{ name: "hugo" }]);
     rmSync(dir, { recursive: true, force: true });
   });

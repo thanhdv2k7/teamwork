@@ -76,13 +76,37 @@ export function isSendAgentPrompt(name: string): boolean {
   return /(^|[_.]|__)send_agent_prompt$/.test(name.toLowerCase());
 }
 
+function readAgentIdFrom(value: unknown): string | null {
+  if (!value) return null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith("{")) {
+      try {
+        return readAgentIdFrom(JSON.parse(trimmed));
+      } catch {
+        // Fall through to regex extraction for truncated JSON text.
+      }
+    }
+    const match = trimmed.match(/"agentId"\s*:\s*"([^"]+)"/);
+    return match?.[1]?.trim() || null;
+  }
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    if (typeof record.agentId === "string" && record.agentId.trim()) return record.agentId.trim();
+    return readAgentIdFrom(record.arguments) ?? readAgentIdFrom(record.Arguments);
+  }
+  return null;
+}
+
 function sendPromptTarget(detail: Record<string, unknown> | undefined): string | null {
-  const input = detail?.input;
-  const candidate =
-    input && typeof input === "object" && !Array.isArray(input)
-      ? (input as Record<string, unknown>).agentId
-      : detail?.agentId;
-  return typeof candidate === "string" && candidate.trim() ? candidate.trim() : null;
+  if (!detail) return null;
+  return (
+    readAgentIdFrom(detail.input) ??
+    readAgentIdFrom(detail) ??
+    readAgentIdFrom(detail.output) ??
+    readAgentIdFrom(detail.text)
+  );
 }
 
 function matchesAgentId(target: string, expected: string): boolean {
@@ -139,7 +163,10 @@ export function summarizeTurn(entries: ReadonlyArray<TimelineEntry>, turnId?: st
         filePath: typeof detail?.filePath === "string" ? detail.filePath : null,
         addedLines: addedLines(detail),
       });
-      if (isSendAgentPrompt(name)) sendTargets.set(item.callId, sendPromptTarget(detail));
+      if (isSendAgentPrompt(name)) {
+        const target = sendPromptTarget(detail);
+        if (target) sendTargets.set(item.callId, target);
+      }
     } else if (item.type === "error") {
       errors.push(item.message ?? errorText(item.error) ?? "error");
     }
