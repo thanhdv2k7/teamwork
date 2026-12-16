@@ -529,6 +529,44 @@ describe("runtime", () => {
     }
   });
 
+  it("keeps DBX MCP off by default, preserves an existing DBX entry, and skips history opens when enabled", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "teamwork-dbx-"));
+    const previous = process.env.TEAMWORK_HOME;
+    const previousDbx = process.env.TEAMWORK_DBX;
+    process.env.TEAMWORK_HOME = tmp;
+    delete process.env.TEAMWORK_DBX;
+    const base = { provider: "agy", purpose: "interactive", background: false, labels: {}, metadata: {},
+      env: {}, mcpServers: {} };
+    try {
+      // Off by default: interactive open with empty mcpServers returns undefined without trying to start DBX.
+      const defaultHooks = new Map<string, (event: any) => Promise<any>>();
+      const defaultClose = contribute({ addHook(name: string, fn: any) { defaultHooks.set(name, fn); return () => {}; } } as unknown as PluginServerContext);
+      try {
+        const open = defaultHooks.get("agent.open.before")!;
+        assert.equal(await open({ request: base }), undefined);
+      } finally {
+        defaultClose();
+      }
+
+      // Opted in via config: preserves an agent's existing DBX entry and skips history opens.
+      writeFileSync(join(tmp, "teamwork.json"), JSON.stringify({ dbx: { enabled: true } }), "utf8");
+      const hooks = new Map<string, (event: any) => Promise<any>>();
+      const close = contribute({ addHook(name: string, fn: any) { hooks.set(name, fn); return () => {}; } } as unknown as PluginServerContext);
+      try {
+        const open = hooks.get("agent.open.before")!;
+        const existing = { type: "http", url: "http://127.0.0.1:9999/mcp" };
+        assert.equal(await open({ request: { ...base, mcpServers: { dbx: existing } } }), undefined);
+        assert.equal(await open({ request: { ...base, purpose: "history", mcpServers: {} } }), undefined);
+      } finally {
+        close();
+      }
+    } finally {
+      if (previous === undefined) delete process.env.TEAMWORK_HOME; else process.env.TEAMWORK_HOME = previous;
+      if (previousDbx === undefined) delete process.env.TEAMWORK_DBX; else process.env.TEAMWORK_DBX = previousDbx;
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("prunes detail older than the window but keeps turn summaries and one-time keys", async () => {
     const teamwork = new Teamwork(store, config(), noStructure);
     const { api } = fakeApi([edit("e1", "src/a.ts", "const a = 1;"), say("Done.")], {});
@@ -674,7 +712,8 @@ describe("config and CLI", () => {
     const dir = mkdtempSync(join(tmpdir(), "teamwork-config-"));
     writeFileSync(join(dir, "teamwork.json"), JSON.stringify({ names: false, system1: { enabled: true, maxRounds: 2 } }));
     const config = loadConfig(dir, { TEAMWORK_SYSTEM1: "0" });
-    assert.deepEqual([config.names, config.system1.enabled, config.system1.maxRounds, config.system1.scope], [false, false, 2, "children"]);
+    assert.deepEqual([config.names, config.dbx.enabled, config.system1.enabled, config.system1.maxRounds, config.system1.scope], [false, false, false, 2, "children"]);
+    assert.equal(loadConfig(dir, { TEAMWORK_DBX: "1" }).dbx.enabled, true);
     rmSync(dir, { recursive: true, force: true });
   });
 

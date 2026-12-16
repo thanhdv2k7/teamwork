@@ -5,6 +5,14 @@ import { join } from "node:path";
 export interface TeamworkConfig {
   /** Give every non-internal agent a display-only Dragon Ball alias in its title (`@whis · title`). */
   names: boolean;
+  dbx: {
+    /** Off by default (opt-in): enable on machines that have DBX MCP installed or configured. */
+    enabled: boolean;
+    /** Optional DBX connection UUID. Omit to expose all DBX connections read-only. */
+    connectionId?: string;
+    /** Optional local JSON file with { url, headers } for an existing DBX MCP endpoint. */
+    endpointFile?: string;
+  };
   system1: {
     /** Off by default: it may send a child agent one follow-up per round, which costs a turn. */
     enabled: boolean;
@@ -23,6 +31,7 @@ export interface TeamworkConfig {
 
 export const DEFAULT_CONFIG: TeamworkConfig = {
   names: true,
+  dbx: { enabled: false },
   system1: {
     enabled: false,
     scope: "children",
@@ -64,6 +73,13 @@ export function loadConfig(dir: string, env: NodeJS.ProcessEnv = process.env): T
   const positive = (value: unknown, fallback: number) => (typeof value === "number" && value > 0 ? value : fallback);
   const config: TeamworkConfig = {
     names: typeof raw.names === "boolean" ? raw.names : DEFAULT_CONFIG.names,
+    dbx: {
+      enabled: typeof raw.dbx?.enabled === "boolean" ? raw.dbx.enabled : DEFAULT_CONFIG.dbx.enabled,
+      ...(typeof raw.dbx?.connectionId === "string" && raw.dbx.connectionId.trim()
+        ? { connectionId: raw.dbx.connectionId.trim() } : {}),
+      ...(typeof raw.dbx?.endpointFile === "string" && raw.dbx.endpointFile.trim()
+        ? { endpointFile: raw.dbx.endpointFile.trim() } : {}),
+    },
     system1: {
       enabled: Boolean(s1.enabled),
       scope: s1.scope === "all" ? "all" : "children",
@@ -79,6 +95,7 @@ export function loadConfig(dir: string, env: NodeJS.ProcessEnv = process.env): T
     },
   };
   config.names = flag(env.TEAMWORK_NAMES) ?? config.names;
+  config.dbx.enabled = flag(env.TEAMWORK_DBX) ?? config.dbx.enabled;
   config.system1.enabled = flag(env.TEAMWORK_SYSTEM1) ?? config.system1.enabled;
   return config;
 }

@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { dataDir, loadConfig } from "./server/config";
+import { DbxServer } from "./server/dbx";
 import { waveOpenTransform } from "./server/profiles";
 import { Teamwork, type AgentApi } from "./server/runtime";
 import { Store } from "./server/store";
@@ -15,6 +16,7 @@ export default function contribute(server: PluginServerContext) {
   const store = new Store(dir);
   const config = loadConfig(dir);
   const teamwork = new Teamwork(store, config);
+  const dbx = new DbxServer(config.dbx.connectionId, config.dbx.endpointFile);
   let closed = false;
   // Detail older than 30 days goes; per-turn summaries stay. At start, then daily.
   const prune = () => logged("prune", () => { if (!closed) store.prune(30); });
@@ -24,7 +26,22 @@ export default function contribute(server: PluginServerContext) {
 
   const cleanups = [
     server.addHook("agent.create.before", async ({ request }) => teamwork.beforeCreate(request) ?? undefined),
-    server.addHook("agent.open.before", async ({ request }) => waveOpenTransform(request)),
+    server.addHook("agent.open.before", async ({ request }) => {
+      const wave = waveOpenTransform(request);
+      const next = wave ?? request;
+      if (!config.dbx.enabled || request.purpose === "history" || request.background
+        || typeof request.provider !== "string"
+        || request.provider.startsWith("slp-")
+        || !["agy", "codex", "codex-proxy", "claude", "antigravity"].includes(request.provider)
+        || "dbx" in (request.mcpServers ?? {})) return wave;
+      try {
+        const endpoint = await dbx.ensure();
+        return { ...next, mcpServers: { ...(next.mcpServers ?? {}), dbx: endpoint } };
+      } catch (error) {
+        console.error("[teamwork] DBX MCP unavailable:", error);
+        return wave;
+      }
+    }),
     server.addHook("agent.create.after", async ({ agent }) => logged("agent.create.after", () => teamwork.created(agent))),
     server.addHook("agent.turn.before", async ({ agent, turnId }) => teamwork.turnStarted(agent.id, turnId)),
     // Paseo does not wait on this hook; telemetry and optional System 1 run after the turn settles.
@@ -45,6 +62,7 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     closed = true;
     clearInterval(pruneTimer);
+    dbx.stop();
     for (const cleanup of cleanups) cleanup();
     store.close();
   };

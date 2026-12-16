@@ -23,6 +23,7 @@ Refresh the Paseo app and click **Allow** when prompted to enable the plugin's c
 - **Codex, Claude, and Paseo's built-in `antigravity` provider (`agy acp` >= 1.5.1 with `systemPrompt.append`):** works out of the box via `agent.open.before` (`appendSystemPrompt`).
 - **Custom `agy-acp` (`r25+`):** reads `AGY_APPEND_SYSTEM_PROMPT_B64` when staging plain seats and eagerly loads Paseo's 8 core orchestration tools.
 - **`xray` CLI (optional):** enables `import-cycle`, `unguarded-route`, `wide-blast`, and sibling `parallel-overlap` checks; when absent, everything else keeps working normally.
+- **DBX MCP (optional, off by default):** when enabled (`dbx.enabled: true` or `TEAMWORK_DBX=1`), Teamwork attaches a local authenticated HTTP MCP server as `dbx` to interactive Codex, Agy, Claude, Antigravity, and Codex proxy sessions. By default it starts `~/.dbx/bin/dbx-mcp` with writes disabled. Set `dbx.endpointFile` to use an existing DBX MCP endpoint; its own write policy then applies. An existing `dbx` entry on an agent is preserved.
 
 ## Composer mode, orchestration & display names
 
@@ -54,6 +55,7 @@ System 1 is **off by default** (`system1.enabled: false`, `scope: "children"`, `
 ```json
 {
   "names": true,
+  "dbx": { "enabled": false },
   "system1": {
     "enabled": false,
     "scope": "children",
@@ -65,7 +67,8 @@ System 1 is **off by default** (`system1.enabled: false`, `scope: "children"`, `
 }
 ```
 
-- `TEAMWORK_NAMES=1|0` and `TEAMWORK_SYSTEM1=1|0` override the file.
+- `TEAMWORK_NAMES=1|0`, `TEAMWORK_DBX=1|0`, and `TEAMWORK_SYSTEM1=1|0` override the file.
+- DBX MCP is **off by default** (`dbx.enabled: false`) so machines without DBX installed stay silent. Set `dbx.enabled` to `true` (or `TEAMWORK_DBX=1`) to attach DBX on your machine. Set `dbx.connectionId` to a DBX connection UUID to limit the plugin-owned server to that connection; by default its connections are read-only. `DBX_MCP_BIN` can point to a nonstandard `dbx-mcp` binary. To use the DBX app's own MCP server, set `dbx.endpointFile` to a local JSON file containing `{"url":"http://127.0.0.1:5225/mcp","headers":{"Authorization":"Bearer …"}}`; keep that file outside the repository. The plugin checks the endpoint before attaching it and does not stop a server owned by the DBX app. Reload with `paseo plugin reload teamwork` after configuration changes; new or resumed sessions then receive the new setting.
 - Per-agent `teamwork.system1: "off" | "on"` overrides the global switch (except excluded providers such as `slp-*`).
 
 ## Telemetry and CLI
