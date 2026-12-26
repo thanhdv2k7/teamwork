@@ -40,6 +40,18 @@ interface RepoChanges {
   changed: Map<string, string[]>;
 }
 
+/** Formats an xray error with both message and trimmed stderr, bounded to 500 chars. */
+function formatXrayError(error: unknown): string {
+  const err = error as { message?: unknown; stderr?: unknown } | null | undefined;
+  const message = String(err?.message ?? error).trim();
+  const stderr = typeof err?.stderr === "string" ? err.stderr.trim() : "";
+  if (!stderr) return message.slice(0, 500);
+  if (!message) return stderr.slice(0, 500);
+  const sep = " | stderr: ";
+  const head = message.slice(0, 240);
+  return `${head}${sep}${stderr.slice(0, 500 - head.length - sep.length)}`;
+}
+
 /** The xray-backed helpers, injectable so tests need neither Git nor xray. */
 export interface Structure {
   repoRoot: typeof repoRoot;
@@ -288,7 +300,7 @@ export class Teamwork {
         this.store.recordInjection(parentId, "parallel-overlap", message.length, null);
       }
     } catch (error) {
-      this.store.recordEvent(agent.id, "xray-error", String((error as Error)?.message ?? error).slice(0, 500));
+      this.store.recordEvent(agent.id, "xray-error", formatXrayError(error));
     }
   }
 
@@ -322,7 +334,9 @@ export class Teamwork {
   private async system1(ref: ReturnType<AgentApi["agents"]["ref"]>, agent: HookAgent, summary: ReturnType<typeof summarizeTurn>, turnRow: number, storedRounds: number, repos: RepoChanges[]): Promise<boolean> {
     if (!this.system1Applies(agent)) return false;
     const rounds = startedBySystem1(summary) ? storedRounds : 0;
-    const all = [...runChecks(summary, this.config.system1.checks), ...(await this.structural(agent, repos))];
+    const alias = teamworkMeta(agent.metadata).name?.toLowerCase() ?? "";
+    const skipUnverifiedClaim = /^daishinkan(?:-\d+)?$/.test(alias);
+    const all = [...runChecks(summary, this.config.system1.checks, { skipUnverifiedClaim }), ...(await this.structural(agent, repos))];
     const noted = all.filter((finding) => finding.notify === false);
     const findings = all.filter((finding) => finding.notify !== false);
     if (noted.length) this.store.recordFindings(agent.id, turnRow, rounds, noted, "noted");
@@ -357,7 +371,7 @@ export class Teamwork {
         const found = await this.structure.turnFindings(repo.root, changed, { bin: settings.bin, timeoutMs: settings.timeoutMs, blastWarn: settings.blastWarn });
         out.push(...found.filter((finding) => wanted.has(finding.check)));
       } catch (error) {
-        this.store.recordEvent(agent.id, "xray-error", String((error as Error)?.message ?? error).slice(0, 500));
+        this.store.recordEvent(agent.id, "xray-error", formatXrayError(error));
       }
     }
     return out;

@@ -258,6 +258,118 @@ describe("system 1 checks", () => {
     assert.deepEqual(testPathOnly, []);
   });
 
+  it("ignores unsubscribe teardown cleanup while flagging non-teardown swallowed errors", () => {
+    const teardown = runChecks(summarizeTurn([edit("e1", "src/sub.ts", "await sub.unsubscribe(OUTBOUND_CAMPAIGN_EVENTS_CHANNEL).catch(() => undefined)")]));
+    assert.deepEqual(teardown, []);
+    const nonTeardown = runChecks(summarizeTurn([edit("e2", "src/sub.ts", "await sub.subscribe(OUTBOUND_CAMPAIGN_EVENTS_CHANNEL).catch(() => undefined)")]));
+    assert.deepEqual(nonTeardown.map((f) => f.check), ["swallowed-error"]);
+  });
+
+  it("reduces noise on helper scripts, test/scratch type escapes, and delegating orchestrators", () => {
+    const helperTurn = summarizeTurn([
+      edit("e1", "D:\\Work\\NX\\Typescripts\\kmqi-shots\\health\\sweep.cjs", "try { go() } catch {}"),
+      edit("e2", "D:\\Work\\Other\\cxbox\\output\\wireframe-check\\capture.py", "except Exception: pass"),
+      edit("e3", "apps/backend/src/test/java/com/vcx/scoring/service/CampaignServiceTest.java", "@SuppressWarnings(\"unchecked\")"),
+      edit("e4", "C:\\Users\\PC\\.gemini\\scratch\\users-template.txt", ":columns=\"columns as any\""),
+    ]);
+    assert.deepEqual(runChecks(helperTurn), []);
+    const prodTurn = summarizeTurn([
+      edit("e1", "apps/backend/src/main/java/com/vcx/scoring/service/CampaignService.java", "@SuppressWarnings(\"unchecked\")"),
+    ]);
+    assert.deepEqual(runChecks(prodTurn).map((f) => f.check), ["type-escape"]);
+    const daishinkanNoRun = summarizeTurn([edit("e1", "src/a.ts", "export const x = 1;"), say("All tests passed.")]);
+    assert.deepEqual(runChecks(daishinkanNoRun, null, { skipUnverifiedClaim: true }), []);
+    const daishinkanFail = summarizeTurn([shell("c1", "npm test", 1), say("All tests passed.")]);
+    assert.deepEqual(runChecks(daishinkanFail, null, { skipUnverifiedClaim: true }).map((f) => f.check), ["claim-contradicts-run"]);
+  });
+
+  it("avoids unverified-claim false positives on inline code and check-OK notes while catching real claims", () => {
+    const falsePositives = [
+      "check (`new Function`) — **OK**",
+      "`check` pass",
+      "null check — OK",
+      "```ts\n// all tests pass\n```",
+      "The `tests` helper passes options through.",
+      "tests were not run for this lane-scoped pass",
+      "check was not run in this UI-only pass",
+      "tests skipped in this docs-only pass",
+      "check chưa chạy ở lượt này",
+    ];
+    for (const msg of falsePositives) {
+      const turn = summarizeTurn([edit("e1", "src/a.ts", "export const x = 1;"), say(msg)]);
+      assert.deepEqual(runChecks(turn), [], `expected no finding for: ${msg}`);
+    }
+    const realClaims = [
+      "All tests pass.",
+      "typecheck passes",
+      "build succeeded",
+      "lint clean",
+      "Build check passed.",
+    ];
+    for (const msg of realClaims) {
+      const turn = summarizeTurn([edit("e1", "src/a.ts", "export const x = 1;"), say(msg)]);
+      assert.deepEqual(runChecks(turn).map((f) => f.check), ["unverified-claim"], `expected unverified-claim for: ${msg}`);
+    }
+    // Real JS/TS verification commands satisfy claims; arbitrary node/bun/npm commands do not.
+    const validRuns = [
+      "node --test tests/a.test.ts",
+      "bun test",
+      "& bun.exe test plugins/teamwork",
+      "& \"C:\\Users\\PC\\.bun\\bin\\bun.exe\" test",
+      "pnpm --filter api run typecheck",
+      "pnpm run test:frontend:kmqi",
+      "npm run test:e2e:smoke",
+      "node ./run-preset.mjs kmqi-full vitest run ../../../packages/layers/theme-kmqi",
+      "node ./run-preset.mjs kmqi-full --typecheck",
+      "node D:/Work/NX/Typescripts/kmqi-shots/sfc-check.cjs \"packages/layers/theme-kmqi/app/pages/index.vue\"",
+      "npm run build",
+      "yarn lint",
+      "npx tsx --test tests/*.test.ts",
+      "bun run check",
+      "cd plugins/teamwork && npm test",
+    ];
+    for (const cmd of validRuns) {
+      const turn = summarizeTurn([edit("e1", "src/a.ts", "export const x = 1;"), shell("c1", cmd, 0), say("All checks pass.")]);
+      assert.deepEqual(runChecks(turn), [], `expected verify command to satisfy claim: ${cmd}`);
+    }
+    const nonVerifyRuns = [
+      "node -e \"console.log('test')\"",
+      "node scripts/dev.mjs",
+      "bun run dev",
+      "npm run dev",
+      "Test-Path -LiteralPath 'foo'",
+    ];
+    for (const cmd of nonVerifyRuns) {
+      const turn = summarizeTurn([edit("e1", "src/a.ts", "export const x = 1;"), shell("c1", cmd, 0), say("All tests pass.")]);
+      assert.deepEqual(runChecks(turn).map((f) => f.check), ["unverified-claim"], `expected non-verify command to leave claim unverified: ${cmd}`);
+    }
+  });
+
+  it("ignores incidental test/build substrings in file-editing commands, heredocs, and PowerShell scripts for claim-contradicts-run", () => {
+    const nonVerifyFailing = [
+      "powershell -NoProfile -Command \"$c = Get-Content -Raw 'src/foo.test.ts'; $c = $c -replace 'old', 'new test'; Set-Content -Path 'src/foo.test.ts' -Value $c\"",
+      "Set-Content -Path 'plugins/teamwork/tests/a.test.ts' -Value @'\nnpm test\n'@",
+      "cat <<'EOF' > notes.md\nnpm test\nEOF",
+      "rg --line-number 'test' src/build/",
+      "node -e \"throw new Error('test failed')\"",
+      "git diff -- tests/foo.test.ts",
+    ];
+    for (const cmd of nonVerifyFailing) {
+      const turn = summarizeTurn([shell("c1", cmd, 1), say("All tests pass.")]);
+      assert.deepEqual(runChecks(turn), [], `expected no claim-contradicts-run for: ${cmd}`);
+    }
+    const realFailing = [
+      "& bun.exe test plugins/teamwork",
+      "npm run build",
+      "node --test tests/a.test.ts",
+      "powershell -Command \"& bun.exe test\"",
+    ];
+    for (const cmd of realFailing) {
+      const turn = summarizeTurn([shell("c1", cmd, 1), say("All tests pass.")]);
+      assert.deepEqual(runChecks(turn).map((f) => f.check), ["claim-contradicts-run"], `expected claim-contradicts-run for: ${cmd}`);
+    }
+  });
+
   it("writes the follow-up to the agent in plain words", () => {
     const turn = summarizeTurn([edit("e1", "src/a.ts", "try { go() } catch {}"), say("Done, all tests pass.")]);
     assert.equal(
@@ -593,6 +705,31 @@ describe("runtime", () => {
     assert.equal((store.db.prepare("SELECT kind FROM events WHERE kind = 'xray-error'").get() as { kind: string }).kind, "xray-error");
   });
 
+  it("preserves trimmed bounded stderr on xray-error from parallelCheck and structural checks", async () => {
+    const longMsg = `Command failed: xray call ${"x".repeat(400)}`;
+    const overlapErr = Object.assign(new Error(longMsg), { stderr: "  overlap root cause  \n" });
+    const structuralErr = Object.assign(new Error("xray structural failed"), { stderr: `  ${"e".repeat(700)}  ` });
+    const structure = {
+      repoRoot: async () => dir,
+      repoIdentity: async () => "repo",
+      turnFindings: async () => { throw structuralErr; },
+      overlap: async () => { throw overlapErr; },
+    };
+    const teamwork = new Teamwork(store, config({ enabled: true }), structure);
+    await teamwork.created(child("x1", "ada"));
+    await teamwork.created(child("x2", "kavo"));
+    store.recordChanges("x1", "repo", ["src/b.ts"], 1, ["src/b.ts"]);
+    const { api } = fakeApi([edit("e1", "src/a.ts", "export const a = 1;"), say("Done.")], {});
+    await teamwork.turnEnded(api, child("x2", "kavo"), "t1", { kind: "completed" });
+    const rows = store.db.prepare("SELECT detail FROM events WHERE kind = 'xray-error' ORDER BY id").all() as Array<{ detail: string }>;
+    assert.equal(rows.length, 2);
+    assert.match(rows[0]!.detail, /^xray structural failed \| stderr: e+$/);
+    assert.ok(rows[0]!.detail.length <= 500, `expected bounded detail, got ${rows[0]!.detail.length}`);
+    assert.match(rows[1]!.detail, /Command failed: xray call /);
+    assert.match(rows[1]!.detail, /\| stderr: overlap root cause$/);
+    assert.ok(rows[1]!.detail.length <= 500, `expected bounded detail, got ${rows[1]!.detail.length}`);
+  });
+
   it("tells the parent once when two siblings change files that depend on each other", async () => {
     const calls: Array<{ groups: string[][]; labels?: string[] }> = [];
     const structure = {
@@ -715,6 +852,16 @@ describe("config and CLI", () => {
     assert.deepEqual([config.names, config.dbx.enabled, config.system1.enabled, config.system1.maxRounds, config.system1.scope], [false, false, false, 2, "children"]);
     assert.equal(loadConfig(dir, { TEAMWORK_DBX: "1" }).dbx.enabled, true);
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("loads DBX settings from a UTF-8 file with a BOM", () => {
+    const dir = mkdtempSync(join(tmpdir(), "teamwork-config-bom-"));
+    try {
+      writeFileSync(join(dir, "teamwork.json"), `\uFEFF${JSON.stringify({ dbx: { enabled: true, endpointFile: "C:/dbx-mcp.json" } })}`);
+      assert.deepEqual(loadConfig(dir, {}).dbx, { enabled: true, endpointFile: "C:/dbx-mcp.json" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("answers tasks and sql from the database", async () => {

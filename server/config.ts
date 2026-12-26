@@ -62,7 +62,7 @@ export function loadConfig(dir: string, env: NodeJS.ProcessEnv = process.env): T
   let raw: Partial<TeamworkConfig> & { system1?: Partial<TeamworkConfig["system1"]> } = {};
   if (existsSync(path)) {
     try {
-      raw = JSON.parse(readFileSync(path, "utf8"));
+      raw = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
     } catch (error) {
       console.error(`[teamwork] ignoring unreadable ${path}:`, error);
     }
