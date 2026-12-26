@@ -626,6 +626,7 @@ describe("runtime", () => {
       assert.match(wave.appendSystemPrompt[1], /persistent `@daishinkan`/);
       assert.match(wave.appendSystemPrompt[1], /Never blindly pick `isDefault: true`/);
       assert.match(wave.appendSystemPrompt[1], /`codex` or `claude`/);
+      assert.match(wave.appendSystemPrompt[1], /Be decisive—default to action, not confirmation/);
       assert.match(wave.appendSystemPrompt[1], /reuse it via `send_agent_prompt`/);
       assert.match(wave.appendSystemPrompt[1], /account_status/);
       assert.match(wave.appendSystemPrompt[1], /@whis/);
