@@ -624,10 +624,12 @@ describe("runtime", () => {
       assert.match(wave.appendSystemPrompt[1], /@zeno/);
       assert.match(wave.appendSystemPrompt[1], /Daishinkan/);
       assert.match(wave.appendSystemPrompt[1], /persistent `@daishinkan`/);
+      assert.match(wave.appendSystemPrompt[1], /Never blindly pick `isDefault: true`/);
+      assert.match(wave.appendSystemPrompt[1], /`codex` or `claude`/);
       assert.match(wave.appendSystemPrompt[1], /reuse it via `send_agent_prompt`/);
       assert.match(wave.appendSystemPrompt[1], /account_status/);
       assert.match(wave.appendSystemPrompt[1], /@whis/);
-      assert.match(wave.appendSystemPrompt[1], /Match reasoning depth to task difficulty/);
+      assert.match(wave.appendSystemPrompt[1], /Analyze each subtask's difficulty, risk, and available quota\/headroom first/);
       assert.match(wave.appendSystemPrompt[1], /never call `create_workspace`/);
       assert.match(wave.appendSystemPrompt[1], /peer-to-peer cross-talk/);
       assert.match(wave.appendSystemPrompt[1], /never send routine progress updates/);
